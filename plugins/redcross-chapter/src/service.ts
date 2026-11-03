@@ -26,6 +26,7 @@ import {
 	documentListSchema,
 	documentRecordSchema,
 	documentSaveSchema,
+	findMemberHeaderRow,
 	fundApproveSchema,
 	fundListSchema,
 	fundRecordSchema,
@@ -36,6 +37,7 @@ import {
 	memberSchema,
 	parse,
 	parseCsv,
+	resolveMemberHeader,
 	toCsv,
 } from './validation.js';
 
@@ -70,33 +72,6 @@ function checkedAmount(value: number): number {
 const MEMBER_HEADERS = ['Mã HV', 'Họ tên', 'Năm sinh', 'Địa chỉ', 'SĐT', 'CCCD', 'Trạng thái'];
 const CSV_ENCODING_HEADER = '__redcross_encoding';
 const CSV_ENCODING = 'apostrophe-v1';
-const MEMBER_ALIASES: Record<string, string> = {
-	'mã hv': 'code',
-	ma: 'code',
-	code: 'code',
-	'họ tên': 'fullName',
-	hoten: 'fullName',
-	name: 'fullName',
-	fullname: 'fullName',
-	'năm sinh': 'birthYear',
-	namsinh: 'birthYear',
-	birthyear: 'birthYear',
-	'ngày sinh': 'birthYear',
-	'địa chỉ': 'address',
-	diachi: 'address',
-	address: 'address',
-	'sđt': 'phone',
-	sdt: 'phone',
-	phone: 'phone',
-	'điện thoại': 'phone',
-	cccd: 'cccd',
-	'cmnd': 'cccd',
-	'căn cước': 'cccd',
-	'trạng thái': 'status',
-	trangthai: 'status',
-	status: 'status',
-};
-
 function versionedValue<T>(schema: z.ZodType<T>, value: unknown): T {
 	if (!value || typeof value !== 'object' || !('schemaVersion' in value) || value.schemaVersion !== 1) {
 		throw new ChapterError(
@@ -282,32 +257,41 @@ export class ChapterService {
 		const data = parse(importMembersSchema, input);
 		const rows = parseCsv(data.csv);
 		if (rows.length === 0) throw new ChapterError('INVALID_INPUT', 'The uploaded file is empty.');
-		const rowCount = rows.length - 1;
+		const headerIndex = findMemberHeaderRow(rows);
+		if (headerIndex === -1) {
+			const found = (rows[0] ?? [])
+				.map((cell) => cell.trim())
+				.filter(Boolean)
+				.slice(0, 12)
+				.join(', ');
+			throw new ChapterError(
+				'INVALID_INPUT',
+				`Tệp CSV phải có cột "Mã hội viên" (hoặc "Mã HV") và cột "Họ tên" (hoặc "Họ và tên"). Cột tìm thấy: ${found || '(không có)'}. Hãy xuất danh sách hiện có để xem định dạng mẫu.`,
+			);
+		}
+		const rowCount = rows.length - headerIndex - 1;
 		if (rowCount > MAX_IMPORT_ROWS) {
 			throw new ChapterError('INVALID_INPUT', `CSV files must not exceed ${MAX_IMPORT_ROWS} data rows.`);
 		}
 		if (rowCount > MAX_IMPORT_BATCH_ROWS) {
 			throw new ChapterError('INVALID_INPUT', `Import requests must not exceed ${MAX_IMPORT_BATCH_ROWS} data rows. Split the file into batches.`);
 		}
-		const header = rows[0]!.map((cell) => MEMBER_ALIASES[normalizeKey(cell.trim())] ?? cell.trim());
+		const rawHeader = rows[headerIndex]!;
+		const header = resolveMemberHeader(rawHeader);
 		const indexOf = (column: string) => header.indexOf(column);
-		if (indexOf('code') === -1 || indexOf('fullName') === -1) {
-			throw new ChapterError(
-				'INVALID_INPUT',
-				'The CSV must include a "Mã HV" (code) and "Họ tên" (fullName) column. Export an existing list to see the expected format.',
-			);
-		}
+		// The export marker is plugin-owned and intentionally not a user-facing alias.
+		const encodingIndex = rawHeader.findIndex((cell) => cell.trim() === CSV_ENCODING_HEADER);
 		let created = 0;
 		let updated = 0;
 		let skipped = 0;
 		const errors: { line: number; message: string }[] = [];
-		for (let i = 1; i < rows.length; i += 1) {
+		for (let i = headerIndex + 1; i < rows.length; i += 1) {
 			const cells = rows[i]!;
 			const line = i + 1;
 			const cell = (column: string): string => {
 				const position = indexOf(column);
 				const value = position === -1 ? '' : (cells[position] ?? '');
-				return indexOf(CSV_ENCODING_HEADER) !== -1 && cells[indexOf(CSV_ENCODING_HEADER)] === CSV_ENCODING && value.startsWith("'")
+				return encodingIndex !== -1 && cells[encodingIndex] === CSV_ENCODING && value.startsWith("'")
 					? value.slice(1)
 					: value;
 			};

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ChapterService, type ChapterStorage } from '../src/service.js';
-import { ChapterError, parseCsv, toCsv } from '../src/validation.js';
+import { ChapterError, normalizeCsvHeader, parseCsv, toCsv } from '../src/validation.js';
 import {
 	MAX_AMOUNT_MINOR, MAX_CSV_BYTES, MAX_IMPORT_BATCH_ROWS, MAX_IMPORT_ROWS,
 	type DocumentSaveInput, type FundEntry, type FundSaveInput, type ListPage, type Member,
@@ -102,6 +102,73 @@ test('CSV parser handles quotes, CRLF and BOM', () => {
 		['HV-2', 'Trần Thị B'],
 	]);
 	assert.equal(toCsv([['a,b', 'c']]), '"a,b",c');
+});
+
+test('CSV parser auto-detects semicolon and tab separators', () => {
+	assert.deepEqual(parseCsv('Mã hội viên;Họ và tên;Năm sinh\r\nHV-1;Nguyễn Văn A;1990'), [
+		['Mã hội viên', 'Họ và tên', 'Năm sinh'],
+		['HV-1', 'Nguyễn Văn A', '1990'],
+	]);
+	assert.deepEqual(parseCsv('Mã hội viên\tHọ và tên\nHV-2\tTrần Thị B'), [
+		['Mã hội viên', 'Họ và tên'],
+		['HV-2', 'Trần Thị B'],
+	]);
+	assert.deepEqual(parseCsv('Mã HV,Họ tên\nHV-3,"Nguyễn; Văn C"'), [
+		['Mã HV', 'Họ tên'],
+		['HV-3', 'Nguyễn; Văn C'],
+	]);
+	assert.deepEqual(parseCsv('\r\nMã hội viên;Họ và tên\r\nHV-4;Lê Văn D'), [
+		['Mã hội viên', 'Họ và tên'],
+		['HV-4', 'Lê Văn D'],
+	]);
+	assert.equal(normalizeCsvHeader('  Họ và tên (*)  '), 'ho va ten');
+});
+
+test('member import accepts common Vietnamese headers, extra columns and semicolons', async () => {
+	const service = new ChapterService(storage(), 'admin-1', NOW);
+	const result = await service.importMembers({
+		csv: [
+			'STT;Mã hội viên;Họ và tên;Năm sinh;Số điện thoại;Trạng thái',
+			'1;HV-100;Nguyễn Thị Hoa;1991;0901112222;Hoạt động',
+			'2;HV-101;Trần Văn Bình;;0913334444;Tạm nghỉ',
+		].join('\r\n'),
+	});
+	assert.deepEqual(result, { created: 2, updated: 0, skipped: 0, errors: [] });
+	const list = await service.listMembers({});
+	assert.deepEqual(
+		list.items.map((item) => [item.value.code, item.value.fullName, item.value.phone, item.value.status]),
+		[
+			['HV-100', 'Nguyễn Thị Hoa', '0901112222', 'active'],
+			['HV-101', 'Trần Văn Bình', '0913334444', 'paused'],
+		],
+	);
+});
+
+test('member import skips a title preamble above the header row', async () => {
+	const service = new ChapterService(storage(), 'admin-1', NOW);
+	const result = await service.importMembers({
+		csv: [
+			'DANH SÁCH HỘI VIÊN NĂM 2026',
+			'Ủy ban nhân dân xã Phú Lạc',
+			'STT;Mã hội viên;Họ và tên;Năm sinh',
+			'1;HV-300;Phạm Thị Lan;1992',
+		].join('\r\n'),
+	});
+	assert.deepEqual(result, { created: 1, updated: 0, skipped: 0, errors: [] });
+	const list = await service.listMembers({});
+	assert.equal(list.items[0]?.value.fullName, 'Phạm Thị Lan');
+});
+
+test('member import reports missing required values in Vietnamese', async () => {
+	const service = new ChapterService(storage(), 'admin-1', NOW);
+	const result = await service.importMembers({
+		csv: 'Mã hội viên,Họ và tên\n,Hội viên không mã\nHV-200,',
+	});
+	assert.equal(result.skipped, 2);
+	assert.deepEqual(result.errors.map((error) => error.message), [
+		'Mã hội viên là bắt buộc.',
+		'Họ tên là bắt buộc.',
+	]);
 });
 
 test('member import upserts by code and export round-trips', async () => {

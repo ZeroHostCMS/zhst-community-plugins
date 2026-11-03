@@ -74,13 +74,15 @@ The shared workspace header displays the supplied **Vietnam Red Cross** emblem o
 
 ## CSV format
 
-Header row, comma-separated, UTF-8. Recognised columns (Vietnamese or English):
+Header row, UTF-8. Comma, semicolon and tab separators are detected from the header, so files saved by Vietnamese-locale Excel (`;`) and tab-separated exports also import. UTF-16 files with a byte-order mark and legacy single-byte files are decoded on selection. Recognised columns (Vietnamese or English, case/diacritic/punctuation-insensitive):
 
-`Mã HV`/`code`, `Họ tên`/`fullName`, `Năm sinh`/`birthYear`, `Địa chỉ`/`address`, `SĐT`/`phone`, `CCCD`/`cccd`, `Trạng thái`/`status` (`Hoạt động` | `Tạm nghỉ`).
+- `Mã hội viên`, `Mã HV`, `Mã số hội viên`, `Mã thẻ`, `code`, `member code` → `code`
+- `Họ tên`, `Họ và tên`, `Tên hội viên`, `fullName`, `full name`, `name` → `fullName`
+- `Năm sinh`/`Ngày sinh`/`birthYear`, `Địa chỉ`/`address`, `SĐT`/`Số điện thoại`/`phone`, `CCCD`/`CMND`/`Căn cước`/`cccd`, `Trạng thái`/`status` (`Hoạt động` | `Tạm nghỉ`)
 
-`Mã HV` and `Họ tên` are required. Rows are matched on the normalised member code, so re-importing updates existing members.
+`Mã hội viên` and `Họ tên` are required. Rows are matched on the normalised member code, so re-importing updates existing members. Unknown extra columns (for example `STT`) are ignored. If the sheet starts with a title or note rows, the importer scans the first 20 rows for the real header before reading data.
 
-The workspace validates the selected UTF-8 file before writing (4,000,000 bytes, at most 10,000 data records), then sends sequential batches of at most 50 records. Direct API callers must use the same batch bound. Progress and errors use logical CSV record numbers, counting the header as record 1; a quoted multiline field is one record. Failed batches stop the import and retain retry state; already acknowledged batches remain committed. Re-importing is an upsert, not an all-or-nothing file transaction.
+The workspace validates the selected UTF-8 file before writing (4,000,000 bytes, at most 10,000 data records), then sends sequential batches of at most 50 records. Direct API callers must use the same batch bound. Progress and errors use logical CSV record numbers, counting the first physical row as record 1 (a title preamble therefore shifts later numbers); a quoted multiline field is one record. Failed batches stop the import and retain retry state; already acknowledged batches remain committed. Re-importing is an upsert, not an all-or-nothing file transaction.
 
 Exports prefix formula-like spreadsheet cells and literal leading apostrophes with an apostrophe so cells are not evaluated as formulas. The additional `__redcross_encoding` column marks this reversible `apostrophe-v1` encoding. Re-importing a marked export restores exact member codes, names and phone fields; unmarked CSV input remains literal. Preserve the marker column when editing an exported file.
 

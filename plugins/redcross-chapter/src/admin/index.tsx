@@ -14,7 +14,7 @@ import type {
 	RecordView,
 	VersionedListPage,
 } from '../model.js';
-import { parseCsv, toCsv } from '../validation.js';
+import { findMemberHeaderRow, parseCsv, toCsv } from '../validation.js';
 import {
 	downloadCsv,
 	formatDate,
@@ -44,10 +44,35 @@ function today(): string {
 	return new Date().toISOString().slice(0, 10);
 }
 
+/**
+ * Excel on Vietnamese Windows can emit semicolon-delimited CSV, UTF-16
+ * ("Unicode Text") files, or a legacy single-byte code page. Read all three
+ * so the header detection below sees real column names rather than mojibake.
+ */
+async function readCsvFile(file: File): Promise<string> {
+	const bytes = new Uint8Array(await file.arrayBuffer());
+	if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+		return new TextDecoder('utf-16le').decode(bytes.subarray(2));
+	}
+	if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+		return new TextDecoder('utf-16be').decode(bytes.subarray(2));
+	}
+	const utf8 = new TextDecoder('utf-8').decode(bytes);
+	if (!utf8.includes('\uFFFD')) return utf8;
+	try {
+		const legacy = new TextDecoder('windows-1258').decode(bytes);
+		if (!legacy.includes('\uFFFD')) return legacy;
+	} catch {
+		// The browser may not expose windows-1258; keep the UTF-8 replacement text.
+	}
+	return utf8;
+}
+
 type MemberImportSession = {
 	fileName: string;
 	header: string[];
 	rows: string[][];
+	headerOffset: number;
 	nextRow: number;
 	result: ImportMembersResult;
 };
@@ -104,8 +129,16 @@ function MembersSection() {
 					if (file.size > MAX_CSV_BYTES) {
 						throw new Error(`Tệp CSV không được vượt quá ${MAX_CSV_BYTES.toLocaleString('vi-VN')} byte.`);
 					}
-					const [header, ...rows] = parseCsv(await file.text());
-					if (!header || rows.length === 0) {
+					const parsed = parseCsv(await readCsvFile(file));
+					const headerIndex = findMemberHeaderRow(parsed);
+					if (headerIndex === -1) {
+						throw new Error(
+							'Tệp CSV phải có cột "Mã hội viên" (hoặc "Mã HV") và cột "Họ tên" (hoặc "Họ và tên"). Hãy xuất danh sách hiện có để xem định dạng mẫu.',
+						);
+					}
+					const header = parsed[headerIndex]!;
+					const rows = parsed.slice(headerIndex + 1);
+					if (rows.length === 0) {
 						throw new Error('Tệp CSV phải có dòng tiêu đề và ít nhất một dòng dữ liệu.');
 					}
 					if (rows.length > MAX_IMPORT_ROWS) {
@@ -115,6 +148,7 @@ function MembersSection() {
 						fileName: file.name,
 						header,
 						rows,
+						headerOffset: headerIndex,
 						nextRow: 0,
 						result: { created: 0, updated: 0, skipped: 0, errors: [] },
 					};
@@ -125,6 +159,7 @@ function MembersSection() {
 				try {
 					while (session.nextRow < session.rows.length) {
 						const start: number = session.nextRow;
+						const headerOffset: number = session.headerOffset;
 						const batch = session.rows.slice(start, start + MAX_IMPORT_BATCH_ROWS);
 						const result: ImportMembersResult = await request<ImportMembersResult>('members-import', {
 							csv: toCsv([session.header, ...batch]),
@@ -138,7 +173,10 @@ function MembersSection() {
 								skipped: session.result.skipped + result.skipped,
 								errors: [
 									...session.result.errors,
-									...result.errors.map((error) => ({ ...error, line: error.line + start })),
+									...result.errors.map((error) => ({
+										...error,
+										line: error.line + start + headerOffset,
+									})),
 								],
 							},
 						};
@@ -183,6 +221,8 @@ function MembersSection() {
 					<h2>Quản lý hội viên</h2>
 					<p className="rc-muted">
 						Danh sách hội viên chỉ đọc. Cập nhật hàng loạt bằng cách nhập tệp CSV (khớp theo Mã HV).
+						Tệp cần có cột <b>Mã hội viên</b> (hoặc Mã HV) và <b>Họ tên</b> (hoặc Họ và tên); hỗ trợ CSV
+						phân cách bằng dấu phẩy, dấu chấm phẩy hoặc tab.
 					</p>
 				</div>
 				<div className="rc-actions">
@@ -195,7 +235,7 @@ function MembersSection() {
 					<input
 						ref={importInput}
 						type="file"
-						accept=".csv,text/csv"
+						accept=".csv,.txt,text/csv,text/plain,application/vnd.ms-excel"
 						hidden
 						onChange={onFile}
 					/>
